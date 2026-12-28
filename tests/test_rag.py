@@ -2426,3 +2426,22 @@ def test_eval_history_null_metric_fields_preserved():
     assert row["mrr"] is None
     assert row["ndcg"] is None
     assert row["answer_relevance"] is None
+
+
+def test_index_stats_model_names_default_when_env_unset(monkeypatch):
+    from unittest.mock import patch
+    monkeypatch.delenv("EMBED_MODEL", raising=False)
+    with patch("app.main.vector_store") as mock_vs:
+        mock_vs.count.return_value = 1
+        data = client.get("/index/stats").json()
+    assert data["embed_model"] == "sentence-transformers/all-MiniLM-L6-v2"
+    assert isinstance(data["gen_model"], str) and data["gen_model"]
+
+
+def test_index_stats_embed_model_reflects_env(monkeypatch):
+    from unittest.mock import patch
+    monkeypatch.setenv("EMBED_MODEL", "custom/embedder")
+    with patch("app.main.vector_store") as mock_vs:
+        mock_vs.count.return_value = 1
+        data = client.get("/index/stats").json()
+    assert data["embed_model"] == "custom/embedder"

@@ -217,8 +217,8 @@ def index_stats():
     from app.reranker import RERANKER_MODEL
     return {
         "total_chunks":   vector_store.count(),
-        "embed_model":    os.getenv("EMBED_MODEL"),
-        "gen_model":      os.getenv("GEN_MODEL"),
+        "embed_model":    os.getenv("EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2"),
+        "gen_model":      generator._model_id,
         "reranker_model": RERANKER_MODEL,
         "hybrid_alpha":   float(os.getenv("HYBRID_ALPHA", "0.7")),
     }
