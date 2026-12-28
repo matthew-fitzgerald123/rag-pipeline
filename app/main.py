@@ -6,7 +6,9 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Any, AsyncIterator
 import json
+import logging
 import os
+import time
 from dotenv import load_dotenv
 
 from sqlalchemy import text
@@ -19,20 +21,21 @@ from app.reranker import rerank, RERANKER_TOP_K
 from app.citations import extract_citations
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 try:
     Base.metadata.create_all(bind=engine)
     with engine.connect() as _conn:
         _conn.execute(text("ALTER TABLE query_logs ADD COLUMN IF NOT EXISTS ndcg FLOAT"))
         _conn.execute(text("ALTER TABLE query_logs ADD COLUMN IF NOT EXISTS answer_relevance FLOAT"))
         _conn.commit()
-except Exception:
-    pass
+except Exception as exc:
+    logger.warning("Database schema setup skipped (%s: %s); DB-backed routes may fail", type(exc).__name__, exc)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     generator.load_model()
-    print(f"Vector store: {vector_store.count()} chunks indexed")
+    logger.info("Vector store: %d chunks indexed", vector_store.count())
     yield
 
 
@@ -54,15 +57,20 @@ class EvalQueryReq(BaseModel):
 @app.post("/query", tags=["rag"])
 def query(req: QueryReq, db: Session = Depends(get_db)):
     if vector_store.count() == 0:
+        logger.warning("/query rejected: index is empty")
         raise HTTPException(400, "No documents indexed. Run: make ingest")
 
+    t0 = time.perf_counter()
     candidates = vector_store.query(req.query, top_k=max(req.top_k, RERANKER_TOP_K))
     if not candidates:
+        logger.warning("/query found no chunks for query of %d chars", len(req.query))
         raise HTTPException(404, "No relevant chunks found")
 
     chunks = rerank(req.query, candidates, req.top_k) if req.rerank else candidates[:req.top_k]
 
     answer = generator.answer(req.query, chunks)
+    logger.info("/query ok: candidates=%d chunks=%d rerank=%s elapsed=%.2fs",
+             len(candidates), len(chunks), req.rerank, time.perf_counter() - t0)
 
     ar = answer_relevance(req.query, answer)
     log = QueryLog(

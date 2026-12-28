@@ -2426,3 +2426,29 @@ def test_eval_history_null_metric_fields_preserved():
     assert row["mrr"] is None
     assert row["ndcg"] is None
     assert row["answer_relevance"] is None
+
+
+def test_query_empty_index_logs_warning(caplog):
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.main import app
+    with patch("app.main.vector_store") as vs, caplog.at_level("WARNING", logger="app.main"):
+        vs.count.return_value = 0
+        r = TestClient(app).post("/query", json={"query": "x"})
+    assert r.status_code == 400
+    assert any("index is empty" in m for m in caplog.messages)
+
+
+def test_query_success_logs_summary(caplog):
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.main import app
+    chunks = [{"chunk_id": "c1", "text": "Overfitting is bad.", "source": "s"}]
+    with patch("app.main.vector_store") as vs, patch("app.main.generator") as gen, \
+         caplog.at_level("INFO", logger="app.main"):
+        vs.count.return_value = 1
+        vs.query.return_value = chunks
+        gen.answer.return_value = "Overfitting is bad."
+        r = TestClient(app).post("/query", json={"query": "overfitting"})
+    assert r.status_code == 200
+    assert any("/query ok" in m for m in caplog.messages)
