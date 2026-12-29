@@ -1,6 +1,7 @@
 from __future__ import annotations
 import asyncio
 import json
+import logging
 from queue import Empty, Queue
 from threading import Event
 from typing import AsyncIterator
@@ -9,6 +10,8 @@ from dotenv import load_dotenv
 import os
 
 load_dotenv()
+
+logger = logging.getLogger(__name__)
 
 
 def _build_prompt(query: str, context_chunks: list[dict]) -> str:
@@ -32,9 +35,9 @@ class Generator:
         )
 
     def load_model(self):
-        print(f"Loading generator: {self._model_id}")
+        logger.info("Loading generator: %s", self._model_id)
         self.model, self.tokenizer = load(self._model_id)
-        print("Generator ready.")
+        logger.info("Generator ready")
 
     def answer(self, query: str, context_chunks: list[dict], max_tokens: int = 512) -> str:
         if self.model is None:
@@ -64,6 +67,8 @@ class Generator:
                 max_tokens=max_tokens,
             ):
                 q.put(chunk.text)
+        except Exception:
+            logger.exception("Streaming generation failed")
         finally:
             done.set()
 

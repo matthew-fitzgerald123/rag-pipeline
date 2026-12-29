@@ -6,7 +6,9 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from typing import Any, AsyncIterator
 import json
+import logging
 import os
+import time
 from dotenv import load_dotenv
 
 from sqlalchemy import text
@@ -19,20 +21,21 @@ from app.reranker import rerank, RERANKER_TOP_K
 from app.citations import extract_citations
 
 load_dotenv()
+logger = logging.getLogger(__name__)
 try:
     Base.metadata.create_all(bind=engine)
     with engine.connect() as _conn:
         _conn.execute(text("ALTER TABLE query_logs ADD COLUMN IF NOT EXISTS ndcg FLOAT"))
         _conn.execute(text("ALTER TABLE query_logs ADD COLUMN IF NOT EXISTS answer_relevance FLOAT"))
         _conn.commit()
-except Exception:
-    pass
+except Exception as exc:
+    logger.warning("Database schema setup skipped (%s: %s); DB-backed routes may fail", type(exc).__name__, exc)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     generator.load_model()
-    print(f"Vector store: {vector_store.count()} chunks indexed")
+    logger.info("Vector store: %d chunks indexed", vector_store.count())
     yield
 
 
@@ -54,15 +57,20 @@ class EvalQueryReq(BaseModel):
 @app.post("/query", tags=["rag"])
 def query(req: QueryReq, db: Session = Depends(get_db)):
     if vector_store.count() == 0:
+        logger.warning("/query rejected: index is empty")
         raise HTTPException(400, "No documents indexed. Run: make ingest")
 
+    t0 = time.perf_counter()
     candidates = vector_store.query(req.query, top_k=max(req.top_k, RERANKER_TOP_K))
     if not candidates:
+        logger.warning("/query found no chunks for query of %d chars", len(req.query))
         raise HTTPException(404, "No relevant chunks found")
 
     chunks = rerank(req.query, candidates, req.top_k) if req.rerank else candidates[:req.top_k]
 
     answer = generator.answer(req.query, chunks)
+    logger.info("/query ok: candidates=%d chunks=%d rerank=%s elapsed=%.2fs",
+             len(candidates), len(chunks), req.rerank, time.perf_counter() - t0)
 
     ar = answer_relevance(req.query, answer)
     log = QueryLog(
@@ -91,10 +99,12 @@ def query(req: QueryReq, db: Session = Depends(get_db)):
 async def query_stream(req: QueryReq, db: Session = Depends(get_db)):
     """Stream answer tokens as SSE events, then log faithfulness to DB."""
     if vector_store.count() == 0:
+        logger.warning("/query/stream rejected: index is empty")
         raise HTTPException(400, "No documents indexed -- run: make ingest")
 
     candidates = vector_store.query(req.query, top_k=max(req.top_k, RERANKER_TOP_K))
     if not candidates:
+        logger.warning("/query/stream found no chunks for query of %d chars", len(req.query))
         raise HTTPException(404, "No relevant chunks found")
 
     chunks = rerank(req.query, candidates, req.top_k) if req.rerank else candidates[:req.top_k]
@@ -109,6 +119,7 @@ async def query_stream(req: QueryReq, db: Session = Depends(get_db)):
                 except (json.JSONDecodeError, KeyError):
                     pass
         full_answer = "".join(token_parts)
+        logger.info("/query/stream done: chunks=%d tokens=%d", len(chunks), len(token_parts))
         log = QueryLog(
             query=req.query,
             answer=full_answer or "(empty stream)",
@@ -126,6 +137,7 @@ async def query_stream(req: QueryReq, db: Session = Depends(get_db)):
 def query_with_eval(req: EvalQueryReq, db: Session = Depends(get_db)):
     candidates = vector_store.query(req.query, top_k=max(req.top_k, RERANKER_TOP_K))
     if not candidates:
+        logger.warning("/query/eval found no chunks for query of %d chars", len(req.query))
         raise HTTPException(404, "No relevant chunks found")
 
     chunks = rerank(req.query, candidates, req.top_k) if req.rerank else candidates[:req.top_k]
@@ -138,6 +150,7 @@ def query_with_eval(req: EvalQueryReq, db: Session = Depends(get_db)):
     ndcg = ndcg_at_k(retrieved_ids, req.relevant_doc_ids, req.top_k)
     f    = faithfulness(answer, chunks)
     ar   = answer_relevance(req.query, answer)
+    logger.info("/query/eval ok: chunks=%d hit_rate=%s mrr=%s", len(chunks), hr, mrr)
 
     log = QueryLog(
         query=req.query,
@@ -229,8 +242,8 @@ def health(db: Session = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
         db_ok = True
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("/health database check failed (%s: %s)", type(exc).__name__, exc)
 
     status = "ok" if db_ok else "degraded"
     code = 200 if db_ok else 503

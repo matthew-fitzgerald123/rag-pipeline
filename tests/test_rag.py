@@ -2426,3 +2426,67 @@ def test_eval_history_null_metric_fields_preserved():
     assert row["mrr"] is None
     assert row["ndcg"] is None
     assert row["answer_relevance"] is None
+
+
+def test_query_empty_index_logs_warning(caplog):
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.main import app
+    with patch("app.main.vector_store") as vs, caplog.at_level("WARNING", logger="app.main"):
+        vs.count.return_value = 0
+        r = TestClient(app).post("/query", json={"query": "x"})
+    assert r.status_code == 400
+    assert any("index is empty" in m for m in caplog.messages)
+
+
+def test_query_success_logs_summary(caplog):
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.main import app
+    chunks = [{"chunk_id": "c1", "text": "Overfitting is bad.", "source": "s"}]
+    with patch("app.main.vector_store") as vs, patch("app.main.generator") as gen, \
+         caplog.at_level("INFO", logger="app.main"):
+        vs.count.return_value = 1
+        vs.query.return_value = chunks
+        gen.answer.return_value = "Overfitting is bad."
+        r = TestClient(app).post("/query", json={"query": "overfitting"})
+    assert r.status_code == 200
+    assert any("/query ok" in m for m in caplog.messages)
+
+
+def test_stream_empty_index_logs_warning(caplog):
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.main import app
+    with patch("app.main.vector_store") as vs, caplog.at_level("WARNING", logger="app.main"):
+        vs.count.return_value = 0
+        r = TestClient(app).post("/query/stream", json={"query": "x"})
+    assert r.status_code == 400
+    assert any("/query/stream rejected" in m for m in caplog.messages)
+
+
+def test_query_eval_no_chunks_logs_warning(caplog):
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from app.main import app
+    with patch("app.main.vector_store") as vs, caplog.at_level("WARNING", logger="app.main"):
+        vs.count.return_value = 3
+        vs.query.return_value = []
+        r = TestClient(app).post("/query/eval", json={"query": "x", "relevant_doc_ids": ["a"]})
+    assert r.status_code == 404
+    assert any("/query/eval found no chunks" in m for m in caplog.messages)
+
+
+def test_health_logs_db_failure(caplog):
+    from unittest.mock import patch, MagicMock
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.database import get_db
+    bad = MagicMock()
+    bad.execute.side_effect = RuntimeError("boom")
+    app.dependency_overrides[get_db] = lambda: bad
+    with patch("app.main.vector_store") as vs, caplog.at_level("WARNING", logger="app.main"):
+        vs.count.return_value = 0
+        r = TestClient(app).get("/health")
+    assert r.status_code == 503
+    assert any("database check failed" in m for m in caplog.messages)
