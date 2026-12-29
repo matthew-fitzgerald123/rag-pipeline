@@ -99,10 +99,12 @@ def query(req: QueryReq, db: Session = Depends(get_db)):
 async def query_stream(req: QueryReq, db: Session = Depends(get_db)):
     """Stream answer tokens as SSE events, then log faithfulness to DB."""
     if vector_store.count() == 0:
+        logger.warning("/query/stream rejected: index is empty")
         raise HTTPException(400, "No documents indexed -- run: make ingest")
 
     candidates = vector_store.query(req.query, top_k=max(req.top_k, RERANKER_TOP_K))
     if not candidates:
+        logger.warning("/query/stream found no chunks for query of %d chars", len(req.query))
         raise HTTPException(404, "No relevant chunks found")
 
     chunks = rerank(req.query, candidates, req.top_k) if req.rerank else candidates[:req.top_k]
@@ -117,6 +119,7 @@ async def query_stream(req: QueryReq, db: Session = Depends(get_db)):
                 except (json.JSONDecodeError, KeyError):
                     pass
         full_answer = "".join(token_parts)
+        logger.info("/query/stream done: chunks=%d tokens=%d", len(chunks), len(token_parts))
         log = QueryLog(
             query=req.query,
             answer=full_answer or "(empty stream)",
@@ -134,6 +137,7 @@ async def query_stream(req: QueryReq, db: Session = Depends(get_db)):
 def query_with_eval(req: EvalQueryReq, db: Session = Depends(get_db)):
     candidates = vector_store.query(req.query, top_k=max(req.top_k, RERANKER_TOP_K))
     if not candidates:
+        logger.warning("/query/eval found no chunks for query of %d chars", len(req.query))
         raise HTTPException(404, "No relevant chunks found")
 
     chunks = rerank(req.query, candidates, req.top_k) if req.rerank else candidates[:req.top_k]
@@ -146,6 +150,7 @@ def query_with_eval(req: EvalQueryReq, db: Session = Depends(get_db)):
     ndcg = ndcg_at_k(retrieved_ids, req.relevant_doc_ids, req.top_k)
     f    = faithfulness(answer, chunks)
     ar   = answer_relevance(req.query, answer)
+    logger.info("/query/eval ok: chunks=%d hit_rate=%s mrr=%s", len(chunks), hr, mrr)
 
     log = QueryLog(
         query=req.query,
@@ -237,8 +242,8 @@ def health(db: Session = Depends(get_db)):
     try:
         db.execute(text("SELECT 1"))
         db_ok = True
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("/health database check failed (%s: %s)", type(exc).__name__, exc)
 
     status = "ok" if db_ok else "degraded"
     code = 200 if db_ok else 503
