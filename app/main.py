@@ -17,8 +17,10 @@ from app.generator import generator
 from app.evaluator import hit_rate, mean_reciprocal_rank, ndcg_at_k, faithfulness, answer_relevance
 from app.reranker import rerank, RERANKER_TOP_K
 from app.citations import extract_citations
+from app.logging_config import configure_logging
 
 load_dotenv()
+configure_logging()
 try:
     Base.metadata.create_all(bind=engine)
     with engine.connect() as _conn:
