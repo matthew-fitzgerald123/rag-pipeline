@@ -158,6 +158,7 @@ All metrics are implemented manually without RAGAS:
 | `RERANKER_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Cross-encoder for reranking |
 | `RERANKER_TOP_K` | `20` | Candidates passed to reranker |
 | `HYBRID_ALPHA` | `0.7` | Dense weight in hybrid score fusion |
+| `LOG_LEVEL` | `INFO` | Log level for `app.*` loggers (DEBUG, INFO, WARNING, ERROR) |
 
 ## Project Structure
 
@@ -172,6 +173,7 @@ app/
   chunker.py        Sliding-window text chunker
   models.py         SQLAlchemy ORM models
   database.py       Engine and session factory
+  logging_config.py LOG_LEVEL-driven logging setup
 scripts/
   ingest.py         Bulk ingest .txt files from data/
 data/
